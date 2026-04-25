@@ -4,6 +4,7 @@ from cyberrunner_dreamer import cyberrunner_layout
 from cyberrunner_dreamer.path import LinearPath
 
 from cyberrunner_interfaces.msg import DynamixelVel, StateEstimateSub
+from nav_msgs.msg import Path
 from cyberrunner_interfaces.srv import DynamixelReset
 
 import rclpy
@@ -65,6 +66,12 @@ class CyberrunnerGym(gym.Env):
             self._msg_to_obs,
             1,
         )
+        self.path_subscription = self.node.create_subscription(
+            Path,
+            "detected_path",
+            self._path_callback,
+            1,
+        )
         self.client = self.node.create_client(
             DynamixelReset, "cyberrunner_dynamixel/reset"
         )
@@ -75,7 +82,11 @@ class CyberrunnerGym(gym.Env):
 
         self.offset = np.array([0.276, 0.231]) / 2.0
         shared = get_package_share_directory("cyberrunner_dreamer")
-        self.p = LinearPath.load(os.path.join(shared, "path_0002_hard.pkl"))
+        self.p = None
+        try:
+            self.p = LinearPath.load(os.path.join(shared, "path_0002_hard.pkl"))
+        except:
+            print("No static path found, waiting for dynamic path...")
         # if not self.cheat:
         #     self.p = LinearPath.load("path_0002_hard.pkl")
         # else:
@@ -232,7 +243,7 @@ class CyberrunnerGym(gym.Env):
 
     def _get_reward(self, obs):
         # If no ball is detected, reward is 0
-        if not self.ball_detected:
+        if not self.ball_detected or self.p is None:
             reward = 0.0
         else:
             curr_pos_path, p = self.p.closest_point(obs["states"][2:4])
@@ -292,6 +303,15 @@ class CyberrunnerGym(gym.Env):
 
     def _normalize_states(self, states):
         return states / self.norm_max
+
+    def _path_callback(self, msg):
+        waypoints = []
+        for pose in msg.poses:
+            waypoints.append([pose.pose.position.x, pose.pose.position.y])
+        if len(waypoints) > 1:
+            self.p = LinearPath(np.array(waypoints))
+            self.cheat_threshold = int(0.057 / self.p.distance)
+            print("Updated path with {} points".format(len(self.p.points)))
 
     def _reset_board(self):
         # Reset torque
